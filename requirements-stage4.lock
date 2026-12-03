@@ -1,0 +1,5 @@
+# Direct packages used by the optional Colab model + in-memory LangGraph lab.
+# Python version is pinned separately in .python-version (3.12.14).
+pydantic==2.12.5
+langchain-core==1.8.5
+langgraph==1.2.24

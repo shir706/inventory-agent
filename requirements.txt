@@ -1,0 +1,13 @@
+# Python 3.12 inventory tools; runtime dependencies are pinned for repeatable installs.
+supabase==2.34.1
+langchain-core==1.8.5
+langchain-openai==1.8.5
+langgraph==1.2.24
+langgraph-checkpoint-postgres==3.2.1
+langgraph-checkpoint==4.3.2
+orjson==3.11.5
+psycopg==3.3.9
+psycopg-binary==3.3.9
+psycopg-pool==3.3.3
+pydantic==2.12.5
+typing-extensions==4.15.0
