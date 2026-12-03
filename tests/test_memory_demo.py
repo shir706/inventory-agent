@@ -68,12 +68,65 @@ class MemoryDemoTests(unittest.TestCase):
         after_send = self.service._positions(self.service._snapshot())["toner"]
         self.assertEqual(after_send["on_hand"], before["on_hand"])
         self.assertEqual(after_send["on_order"], 10)
-        self.memory.call("inventory_advance_clock", {"p_days": 4})
-        self.assertEqual(self.memory.call("inventory_receive_due", {})["received_count"], 1)
+        advanced = self.memory.call("inventory_advance_clock", {"p_days": 5})
+        self.assertEqual(advanced["received_count"], 1)
         self.assertEqual(self.memory.call("inventory_receive_due", {})["received_count"], 0)
         after_receive = self.service._positions(self.service._snapshot())["toner"]
-        self.assertEqual(after_receive["on_hand"], before["on_hand"] + 10)
+        self.assertEqual(after_receive["on_hand"], before["on_hand"] + 5)
         self.assertEqual(after_receive["on_order"], 0)
+
+    def test_paper_week_march_1_to_8_matches_benchmark(self):
+        self.memory.reset("disruption")
+        result = self.memory.call("inventory_advance_clock", {"p_days": 7})
+        rows = self.service.get_sales_history("paper", "2026-03-01", "2026-03-07")
+        self.assertEqual(result["simulated_date"], "2026-03-08")
+        self.assertEqual([row["units"] for row in rows], [20, 22, 20, 20, 22, 24, 12])
+        self.assertEqual(result["sales_rows"], 7)
+        self.assertEqual(sum(row["units"] for row in rows), 140)
+        self.assertEqual(self.memory.on_hand["paper"], 20)
+
+    def test_march_8_to_10_records_shortfall_and_estimates_90_days(self):
+        self.memory.reset("disruption")
+        self.memory.call("inventory_advance_clock", {"p_days": 7})
+        result = self.memory.call("inventory_advance_clock", {"p_days": 2})
+        rows = self.service.get_sales_history("paper", "2026-03-08", "2026-03-09")
+        self.assertEqual(result["simulated_date"], "2026-03-10")
+        self.assertEqual([(row["units"], row["unmet_units"]) for row in rows], [(20, 0), (0, 22)])
+        self.assertEqual(self.memory.on_hand["paper"], 0)
+        estimate = self.service.estimate_demand("paper", 90)
+        window_rows = self.service.get_sales_history("paper", estimate["start_date"], estimate["end_date"])
+        self.assertEqual((estimate["start_date"], estimate["end_date"]), ("2025-12-11", "2026-03-10"))
+        self.assertEqual(estimate["observed_rows"], 89)
+        self.assertEqual(estimate["missing_days_counted_as_zero"], 1)
+        self.assertEqual(estimate["total_units"], sum(row["units"] for row in window_rows))
+        generated = [row for row in window_rows if row["sale_date"] >= "2026-03-01"]
+        self.assertEqual(sum(row["units"] for row in generated), 160)
+        self.assertEqual(estimate["total_units"], sum(row["units"] for row in window_rows if row["sale_date"] < "2026-03-01") + 160)
+
+    def test_same_day_delivery_is_received_before_sales(self):
+        from unittest.mock import patch
+        from inventory_agent.memory_demo import OFFERS
+
+        # The disruption scenario intentionally overrides North's lead time to 21 days.
+        self.memory.reset("budget")
+        before = self.memory.on_hand["paper"]
+        with patch.dict(OFFERS, {("north", "paper"): ("5", 1, 1, 0)}):
+            draft = self.service.create_purchase_order("north", "same-day", [{"sku": "paper", "quantity": 25}])
+            self.service.send_purchase_order(draft["po_id"])
+            advanced = self.memory.call("inventory_advance_clock", {"p_days": 1})
+        sale = self.service.get_sales_history("paper", "2026-03-01", "2026-03-01")[0]
+        self.assertEqual(advanced["received_count"], 1)
+        self.assertEqual(sale["units"], 20)
+        self.assertEqual(self.memory.on_hand["paper"], before + 25 - 20)
+
+    def test_simulated_sales_continue_after_planning_deadline(self):
+        self.memory.reset("disruption")
+        result = self.memory.call("inventory_advance_clock", {"p_days": 16})
+        self.assertEqual(result["simulated_date"], "2026-03-17")
+        last_day = self.service.get_sales_history("paper", "2026-03-16", "2026-03-16")[0]
+        self.assertTrue(last_day["simulated"])
+        self.assertEqual(last_day["units"], 0)
+        self.assertGreater(last_day["unmet_units"], 0)
 
 
 if __name__ == "__main__":

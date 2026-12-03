@@ -1,0 +1,20 @@
+Implement Task 2: Make simulated sales continue over time when the clock advances.
+
+Context & rules:
+- Use my own Supabase project. Every database change MUST be a new migration saved locally in `supabase/migrations/` (never edit existing migrations). Apply it via Supabase `apply_migration` and keep the returned version with the local filename.
+- Keep all Exercise 1 rules: no arbitrary SQL for the model; reset and clock advancement must remain outside the model's 13 tools; no hardcoded credentials.
+- Relevant existing files: `supabase/migrations/` (seed weekday factors and `inventory_receive_due`), `inventory_agent/service.py`, `inventory_agent/notebook_utils.py`, `inventory_agent/memory_demo.py`, `scripts/build_stage3_notebook.py`, and `tests/`.
+
+Requirements:
+1. Day convention: The clock's date is "today, not yet sold". Moving the clock from day A to day B processes each day from A through B - 1 in chronological order:
+   - First, receive any sent deliveries due on that day (so a delivery due on day d can be sold that same day).
+   - Then, for each active product, compute that day's demand using the exact same rule as the seed (`base_amount * weekday_factor`), continuing before and after March 15.
+   - Deduct sold units from stock (stock must NEVER go below zero), insert one row per product per day into `sales_history`, and record any shortfall as unmet demand (add a column or table via a new migration if needed).
+2. Verify the paper (PAP-A4) benchmark:
+   - Moving the clock from March 1 to March 8 with no orders adds 7 daily sales rows (March 1 to March 7): 20, 22, 20, 20, 22, 24, 12 reams (Sunday to Saturday) = 140 total, leaving 20 reams on March 8.
+   - Moving on to March 10: sells the last 20 reams on March 8, and on March 9 records 22 reams as unmet demand with 0 stock.
+3. Ensure `estimate_demand` on March 10 uses the 90 days before March 10, including the newly generated sales rows.
+4. Keep `inventory_agent/memory_demo.py` (in-memory demo/test double) in sync with the database behavior.
+5. Add unit tests (and integration tests where applicable) covering all checks above: March 1 -> March 8, March 8 -> March 10 with unmet demand, same-day delivery sold, sales continuing past March 15, and `estimate_demand` on March 10.
+6. Update any earlier tests or demos that assumed moving the clock sells nothing, and clearly list in your summary (and in `docs/stage4_scenarios.md` or a run log note) which earlier tests/demos changed and why.
+7. Regenerate and validate the notebook (`scripts/build_stage3_notebook.py`) so it stays synchronized with the repository code.

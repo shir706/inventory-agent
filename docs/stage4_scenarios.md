@@ -60,6 +60,21 @@ For each scenario, reset the demo, then start a fresh unique thread ID. Use one 
 - Test conversation restoration after PostgreSQL reconnect without a model call. Keep the checkpoint connection alive during a graph session and use the pre-applied checkpoint migration version.
 - Quantity caps constrain writes but cannot establish the user's intent.
 
+## Simulated sales on clock advance
+
+The simulated date means “today, not yet sold.” Advancing from date A to date B processes A through B−1 in order: receive deliveries due that day, then calculate demand for each active SKU, sell up to on-hand stock, and record any unmet units. The clock can continue beyond the March 15 planning deadline. The current date itself has no generated sale until the next advance.
+
+The PAP-A4 benchmark is 20, 22, 20, 20, 22, 24, and 12 reams sold March 1–7 (140 total), leaving 20 reams on March 8. Advancing to March 10 sells those 20 on March 8 and records 22 unmet units on March 9. The 90-day estimate ending March 10 covers Dec 11–Mar 10; March 10 is counted as a missing zero day because it is not sold yet.
+
+Earlier behavior checks and demos were updated:
+
+- `test_repeat_safe_draft_send_receive_stock_transitions` and `test_draft_send_receive_transitions_and_repeat_safety` now advance through the due date and expect the clock RPC to receive before daily sales; final on-hand includes both the receipt and that day’s demand.
+- The PostgreSQL history-row check in `test_rpc_price_idempotency_and_rollback` expects 89 rows in the Dec 2–Mar 1 window because Mar 1 is still unsold on Mar 1.
+- The Stage 4 in-memory receipt demo advances five days (through the March 5 due date) and reads the receipt count from the clock result; a separate receipt call is only an idempotency check.
+- The Stage 3 notebook clock cell reports the clock RPC’s receipt and sales totals instead of processing receipts after the clock has already advanced.
+
+New memory and local PostgreSQL integration tests cover the March 1–10 benchmark, same-day delivery, the March 10 90-day estimate, and sales after March 15.
+
 ## Setup and troubleshooting
 
 1. Use Python 3.12 (`.python-version`). Install the repository's pinned dependencies with `python -m pip install -r requirements.txt` for local development; the Stage 4 notebook pins its direct offline graph dependencies.

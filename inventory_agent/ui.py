@@ -7,7 +7,7 @@ from typing import Any
 
 from .client import _read_secret, create_inventory_service
 from .graph_app import new_thread_id, open_agent, turn_config
-from .notebook_utils import SCENARIOS, advance_clock, receive_due, reset_scenario
+from .notebook_utils import SCENARIOS, advance_clock, reset_scenario
 from .postgres_checkpoint import close_checkpoint_pool, connect_checkpoint_store
 
 ORDER_QUERY = """
@@ -141,8 +141,10 @@ def create_app(*, service: Any = None, graph: Any = None, checkpoint_pool: Any =
 
     def clock_forward(days: int):
         advanced = advance_clock(service, int(days))
-        received = receive_due(service)
-        return f"Advanced to {advanced.get('simulated_date', 'the new simulated date')}; received {received.get('received_count', 0)} due order(s).", status()
+        return (f"Advanced to {advanced.get('simulated_date', 'the new simulated date')}; "
+                f"received {advanced.get('received_count', 0)} due order(s), "
+                f"sold {advanced.get('units_sold', 0)} units, "
+                f"recorded {advanced.get('unmet_units', 0)} unmet units."), status()
 
     if not hasattr(gr, "BrowserState"):
         raise RuntimeError("This app requires Gradio BrowserState for reload-safe conversation IDs")

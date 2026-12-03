@@ -6,10 +6,13 @@ import json
 import os
 import threading
 import unittest
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
+
+from inventory_agent.service import InventoryService
 
 try:
     import psycopg
@@ -19,6 +22,32 @@ except ImportError:  # pragma: no cover - package pin is in requirements.txt
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "supabase" / "migrations"
+
+
+class _DatabaseRPC:
+    def __init__(self, dsn, name, params):
+        self.dsn, self.name, self.params = dsn, name, params
+
+    def execute(self):
+        with psycopg.connect(self.dsn) as conn:
+            if self.name == "inventory_get_supply_data":
+                data = conn.execute("SELECT public.inventory_get_supply_data(%s)",
+                                    (self.params.get("p_sku"),)).fetchone()[0]
+            elif self.name == "inventory_get_sales_history":
+                cursor = conn.execute("SELECT * FROM public.inventory_get_sales_history(%s,%s,%s)",
+                                      (self.params["p_sku"], self.params["p_start_date"], self.params["p_end_date"]))
+                data = [dict(zip((column.name for column in cursor.description), row)) for row in cursor.fetchall()]
+            else:
+                raise AssertionError(f"Unexpected integration RPC: {self.name}")
+        return SimpleNamespace(data=data)
+
+
+class _DatabaseRPCClient:
+    def __init__(self, dsn):
+        self.dsn = dsn
+
+    def rpc(self, name, params):
+        return _DatabaseRPC(self.dsn, name, params)
 
 
 class PostgresRPCIntegrationTests(unittest.TestCase):
@@ -82,7 +111,7 @@ class PostgresRPCIntegrationTests(unittest.TestCase):
             conn.execute("BEGIN")
             self.assertEqual(conn.execute(
                 "SELECT count(*) FROM public.inventory_get_sales_history('toner','2025-12-02','2026-03-01')"
-            ).fetchone()[0], 90)
+            ).fetchone()[0], 89)
             snapshot = conn.execute("SELECT public.inventory_get_supply_data('toner')").fetchone()[0]
             self.assertEqual(snapshot["context"]["scenario"], "budget")
             decision_id = conn.execute(
@@ -184,15 +213,87 @@ class PostgresRPCIntegrationTests(unittest.TestCase):
                 self.assertEqual(int(sent_row["on_hand"]), int(before_row["on_hand"]))
                 self.assertEqual(int(sent_row["on_order"]), 10)
 
-                conn.execute("SELECT public.inventory_advance_clock(4)")
+                advanced = conn.execute("SELECT public.inventory_advance_clock(5)").fetchone()[0]
+                self.assertEqual(advanced["received_count"], 1)
                 received1 = conn.execute("SELECT public.inventory_receive_due()").fetchone()[0]
                 received2 = conn.execute("SELECT public.inventory_receive_due()").fetchone()[0]
-                self.assertEqual(received1["received_count"], 1)
+                self.assertEqual(received1["received_count"], 0)
                 self.assertEqual(received2["received_count"], 0)
                 after_receive = conn.execute("SELECT public.inventory_get_supply_data('toner')").fetchone()[0]
                 final_row = next(row for row in after_receive["stock_positions"] if row["sku"] == "toner")
-                self.assertEqual(int(final_row["on_hand"]), int(before_row["on_hand"]) + 10)
+                self.assertEqual(int(final_row["on_hand"]), int(before_row["on_hand"]) + 5)
                 self.assertEqual(int(final_row["on_order"]), 0)
+        finally:
+            self._reset_to_clean_budget_run()
+
+    def test_paper_sales_march_1_to_8_match_weekday_benchmark(self):
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                conn.execute("SELECT public.inventory_reset_demo()")
+                conn.execute("SELECT public.inventory_select_scenario('disruption')")
+                result = conn.execute("SELECT public.inventory_advance_clock(7)").fetchone()[0]
+                rows = conn.execute("SELECT sale_date,units,unmet_units FROM inventory.sales_history "
+                                    "WHERE sku='paper' AND sale_date BETWEEN '2026-03-01' AND '2026-03-07' "
+                                    "ORDER BY sale_date").fetchall()
+                state = conn.execute("SELECT on_hand FROM inventory.stock WHERE sku='paper'").fetchone()[0]
+                self.assertEqual(result["simulated_date"], "2026-03-08")
+                self.assertEqual([(row[1], row[2]) for row in rows],
+                                 [(20, 0), (22, 0), (20, 0), (20, 0), (22, 0), (24, 0), (12, 0)])
+                self.assertEqual(result["sales_rows"], 7)
+                self.assertEqual(sum(row[1] for row in rows), 140)
+                self.assertEqual(state, 20)
+        finally:
+            self._reset_to_clean_budget_run()
+
+    def test_march_8_to_10_records_unmet_demand_and_90_day_estimate(self):
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                conn.execute("SELECT public.inventory_advance_clock(7)")
+                conn.execute("SELECT public.inventory_advance_clock(2)")
+                rows = conn.execute("SELECT units,unmet_units FROM inventory.sales_history "
+                                    "WHERE sku='paper' AND sale_date BETWEEN '2026-03-08' AND '2026-03-09' "
+                                    "ORDER BY sale_date").fetchall()
+                stock = conn.execute("SELECT on_hand FROM inventory.stock WHERE sku='paper'").fetchone()[0]
+                self.assertEqual(rows, [(20, 0), (0, 22)])
+                self.assertEqual(stock, 0)
+                estimate = InventoryService(_DatabaseRPCClient(self.dsn)).estimate_demand("paper", 90)
+                self.assertEqual((estimate["start_date"], estimate["end_date"]), ("2025-12-11", "2026-03-10"))
+                self.assertEqual(estimate["observed_rows"], 89)
+                self.assertEqual(estimate["missing_days_counted_as_zero"], 1)
+                self.assertEqual(estimate["total_units"], sum(
+                    row["units"] for row in InventoryService(_DatabaseRPCClient(self.dsn)).get_sales_history(
+                        "paper", estimate["start_date"], estimate["end_date"])))
+                generated = conn.execute("SELECT sum(units) FROM inventory.sales_history WHERE sku='paper' "
+                                         "AND sale_date BETWEEN '2026-03-01' AND '2026-03-09'").fetchone()[0]
+                self.assertEqual(generated, 160)
+        finally:
+            self._reset_to_clean_budget_run()
+
+    def test_same_day_delivery_is_available_for_that_days_sales(self):
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                conn.execute("UPDATE inventory.supplier_products SET lead_days=0 WHERE supplier_id='north' AND sku='paper'")
+                before = conn.execute("SELECT on_hand FROM inventory.stock WHERE sku='paper'").fetchone()[0]
+                order = self._draft(conn, "north", f"same-day-{uuid4()}", [{"sku": "paper", "quantity": 25}])
+                conn.execute("SELECT public.inventory_send_order(%s::uuid)", (order["po_id"],))
+                result = conn.execute("SELECT public.inventory_advance_clock(1)").fetchone()[0]
+                stock = conn.execute("SELECT on_hand FROM inventory.stock WHERE sku='paper'").fetchone()[0]
+                sold = conn.execute("SELECT units FROM inventory.sales_history WHERE sku='paper' AND sale_date='2026-03-01'").fetchone()[0]
+                self.assertEqual(result["received_count"], 1)
+                self.assertEqual(sold, 20)
+                self.assertEqual(stock, before + 25 - 20)
+        finally:
+            self._reset_to_clean_budget_run()
+
+    def test_clock_continues_sales_past_planning_deadline(self):
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                result = conn.execute("SELECT public.inventory_advance_clock(16)").fetchone()[0]
+                row = conn.execute("SELECT units,unmet_units FROM inventory.sales_history "
+                                   "WHERE sku='paper' AND sale_date='2026-03-16'").fetchone()
+                self.assertEqual(result["simulated_date"], "2026-03-17")
+                self.assertEqual(row[0], 0)
+                self.assertGreater(row[1], 0)
         finally:
             self._reset_to_clean_budget_run()
 

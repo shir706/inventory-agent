@@ -70,10 +70,10 @@ lines=[{"sku":"toner","quantity":10}]
 draft=service.create_purchase_order("tech","budget:tech",lines); replay=service.create_purchase_order("tech","budget:tech",lines)
 sent=service.send_purchase_order(draft["po_id"]); sent_again=service.send_purchase_order(draft["po_id"])
 after_send=service._positions(service._snapshot())["toner"]
-memory_backend.call("inventory_advance_clock",{"p_days":4})
-received=memory_backend.call("inventory_receive_due",{}); received_again=memory_backend.call("inventory_receive_due",{})
+clock_result=memory_backend.call("inventory_advance_clock",{"p_days":5})
+received=clock_result["received_count"]; received_again=memory_backend.call("inventory_receive_due",{})["received_count"]
 after_receive=service._positions(service._snapshot())["toner"]
-print({"same_draft":draft["po_id"]==replay["po_id"],"send_repeat":sent==sent_again,"on_order_after_send":after_send["on_order"],"on_hand_unchanged":before["on_hand"]==after_send["on_hand"],"receipt_counts":[received["received_count"],received_again["received_count"]],"on_hand_after":after_receive["on_hand"],"on_order_after":after_receive["on_order"]})
+print({"same_draft":draft["po_id"]==replay["po_id"],"send_repeat":sent==sent_again,"on_order_after_send":after_send["on_order"],"on_hand_unchanged":before["on_hand"]==after_send["on_hand"],"receipt_counts":[received,received_again],"on_hand_after":after_receive["on_hand"],"on_order_after":after_receive["on_order"]})
 
 def cap_checks():
  out={}; memory_backend.reset("injection")

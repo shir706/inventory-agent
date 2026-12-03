@@ -28,7 +28,7 @@ def receive_due(service: InventoryService) -> dict[str, Any]:
 
 
 def advance_clock(service: InventoryService, days: int) -> dict[str, Any]:
-    """Explicitly advance the single simulated clock; never exposed as a model tool."""
+    """Advance through each unsold day; receipts and sales run inside the clock RPC."""
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
         raise ValueError("days must be a whole number from 1 to 30")
     return dict(service._rpc("inventory_advance_clock", {"p_days": days}))

@@ -41,9 +41,7 @@ retry only with the same stable key and unchanged payload.
 
 def new_thread_id(scenario: str) -> str:
     """Create a fresh, scenario-labelled ID for PostgresSaver continuity."""
-    from .notebook_utils import SCENARIOS
-
-    if scenario not in SCENARIOS:
+    if scenario not in {"disruption", "anomaly", "consolidation", "budget", "injection"}:
         raise ValueError("Unknown inventory scenario")
     return f"inventory:{scenario}:{uuid4()}"
 

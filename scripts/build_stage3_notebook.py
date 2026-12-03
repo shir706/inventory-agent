@@ -147,11 +147,10 @@ print("Scenario prompts/acceptance criteria loaded.")"""),
 run_turn(graph, follow_up_request, thread_id)"""),
         markdown("## 19. Read-only outcome check (not model-accessible)"),
         python("""print(check_outcome(service, checkpoint_pool, scenario, ACCEPTANCE_GUIDE))"""),
-        markdown("## 20. Explicit clock advancement and due-order receipt"),
+        markdown("## 20. Explicit clock advancement (receipts and daily sales are processed chronologically)"),
         python("""days_to_advance = 1  # Choose explicitly: whole days 1–30
 clock_result = advance_clock(service, days_to_advance)
-receipt_result = receive_due(service)
-print({"clock": clock_result, "receipt": receipt_result})"""),
+print(clock_result)"""),
         markdown("## 21. Close connections"),
         python("""close_checkpoint_pool(checkpoint_pool)
 close_method = getattr(service._client, "close", None)
