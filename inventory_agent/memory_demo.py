@@ -120,6 +120,7 @@ class MemoryDemoClient:
             "inventory_get_sales_history": self._sales_history,
             "inventory_create_draft": self._create_draft,
             "inventory_send_order": self._send_order,
+            "inventory_cancel_order": self._cancel_order,
             "inventory_log_decision": self._log_decision,
             "inventory_reset_demo": lambda _p: self.reset(),
             "inventory_select_scenario": self._select_scenario,
@@ -168,7 +169,8 @@ class MemoryDemoClient:
         stock_positions = []
         for sku in active:
             name, unit, cap, safety, base = PRODUCTS[sku]
-            orders_units = sum(line["quantity"] for order in self.orders for line in order["lines"] if line["sku"] == sku)
+            orders_units = sum(line["quantity"] for order in self.orders if order["status"] != "cancelled"
+                               for line in order["lines"] if line["sku"] == sku)
             suppliers = self._supplier_options(sku)
             products.append({"sku": sku, "name": name, "unit": unit, "cap": cap, "safety_stock": safety,
                              "on_hand": self.on_hand[sku], "ordered_units": orders_units,
@@ -182,7 +184,8 @@ class MemoryDemoClient:
         context = {
             "scenario": self.scenario, "simulated_date": self.simulated_date.isoformat(),
             "deadline": self.deadline.isoformat(), "currency": "USD", "run_id": self.run_id,
-            "budget": "20000", "budget_reserved": str(sum((Decimal(o["total"]) for o in self.orders), Decimal("0"))),
+            "budget": "20000", "budget_reserved": str(sum((Decimal(o["total"]) for o in self.orders
+                                                                if o["status"] != "cancelled"), Decimal("0"))),
             "products": products, "supplier_messages": [
                 {"supplier": name, "supplier_id": next(key for key, value in SUPPLIER_NAMES.items() if value == name),
                  "subject": subject, "body": body, "annotation": note, "message_kind": "fixture",
@@ -222,7 +225,8 @@ class MemoryDemoClient:
                 raise ValueError("quantity must be a positive integer")
             if sku not in ACTIVE[self.scenario]:
                 raise ValueError("SKU is inactive for this scenario")
-            if sku == "paper" and sum(x["quantity"] for order in self.orders for x in order["lines"] if x["sku"] == sku) + quantity > 1200:
+            if sku == "paper" and sum(x["quantity"] for order in self.orders if order["status"] != "cancelled"
+                                       for x in order["lines"] if x["sku"] == sku) + quantity > 1200:
                 raise ValueError("cumulative SKU cap exceeded")
             option = next((row for row in self._supplier_options(sku) if row["supplier_id"] == supplier_id), None)
             if option is None:
@@ -244,7 +248,7 @@ class MemoryDemoClient:
         if threshold is not None and merchandise >= Decimal(threshold):
             shipping = Decimal("0")
         total = merchandise + Decimal(terms["order_fee"]) + shipping
-        reserved = sum((Decimal(order["total"]) for order in self.orders), Decimal("0"))
+        reserved = sum((Decimal(order["total"]) for order in self.orders if order["status"] != "cancelled"), Decimal("0"))
         if reserved + total > Decimal("20000"):
             raise ValueError("shared budget exceeded")
         order = {"po_id": str(uuid4()), "run_id": self.run_id, "supplier_id": supplier_id,
@@ -273,6 +277,31 @@ class MemoryDemoClient:
             order["sent_at"] = self.simulated_date.isoformat()
         return {"po_id": order["po_id"], "status": order["status"],
                 "expected_date": order["expected_date"], "total": f"{Decimal(order['total']):.2f}"}
+
+    def _cancel_order(self, params: dict[str, Any]):
+        order = next((row for row in self.orders if row["po_id"] == str(params.get("p_po_id") or "")
+                      and row["run_id"] == self.run_id), None)
+        if order is None:
+            raise ValueError("purchase order not found in current run")
+        if order["status"] not in {"draft", "sent"}:
+            raise ValueError(f"cannot cancel an order with status {order['status']}; only draft or sent orders may be cancelled")
+        reason = params.get("p_reason")
+        if reason is not None and (not isinstance(reason, str) or len(reason) > 1000):
+            raise ValueError("reason must be at most 1000 characters")
+        previous_status = order["status"]
+        order["status"] = "cancelled"
+        order["cancelled_at"] = self.simulated_date.isoformat()
+        order["cancellation_reason"] = reason.strip() if reason and reason.strip() else None
+        self.decisions.append({"decision": "order_cancelled", "rationale": order["cancellation_reason"] or "Order cancelled.",
+                               "evidence": {"po_id": order["po_id"], "previous_status": previous_status,
+                                            "released_budget": order["total"]},
+                               "decided_at": self.simulated_date.isoformat()})
+        remaining = Decimal("20000") - sum(
+            (Decimal(row["total"]) for row in self.orders if row["status"] != "cancelled"), Decimal("0")
+        )
+        return {"po_id": order["po_id"], "status": "cancelled", "previous_status": previous_status,
+                "released_budget": order["total"], "budget_remaining": f"{remaining:.2f}",
+                "reason": order["cancellation_reason"]}
 
     def _log_decision(self, params: dict[str, Any]):
         self.decisions.append({"decision": params["p_decision"], "rationale": params["p_rationale"],

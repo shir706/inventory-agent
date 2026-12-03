@@ -23,13 +23,13 @@ Install the pinned Python dependencies with `python -m pip install -r requiremen
 
 ## Browser UI
 
-The optional Gradio manager UI is the same graph, service, 13 model tools, and PostgreSQL checkpoint store as the notebook. Configure `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPABASE_KEY`, and `SUPABASE_DB_URI` as environment variables (or Colab Secrets where available); the UI never accepts credentials. Start it with `python -m inventory_agent.ui`. Gradio browser state retains the conversation thread ID across reloads, with messages restored from `PostgresSaver`. The reset and clock/receipt controls are human-operated UI actions and are not agent tools.
+The optional Gradio manager UI is the same graph, service, 14 model tools, and PostgreSQL checkpoint store as the notebook. Configure `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPABASE_KEY`, and `SUPABASE_DB_URI` as environment variables (or Colab Secrets where available); the UI never accepts credentials. Start it with `python -m inventory_agent.ui`. Gradio browser state retains the conversation thread ID across reloads, with messages restored from `PostgresSaver`. The reset and clock/receipt controls are human-operated UI actions and are not agent tools.
 
 ## Stage 2
 
 Python 3.12 is pinned in `.python-version` and required in `pyproject.toml`. `inventory_agent.client.create_inventory_service()` reads `SUPABASE_URL` and `SUPABASE_KEY` from environment variables first, then Colab Secrets. It never prints them. Runtime reads and writes use narrow public RPCs; the create-order tool sends only SKU and integer quantity, and PostgreSQL calculates every price.
 
-The thirteen `StructuredTool` wrappers are created with `inventory_agent.tools.create_model_tools(service)`. They do not include `reset_scenario`, `advance_clock`, or `receive_due`; those are notebook utilities. No LLM is initialized.
+The fourteen `StructuredTool` wrappers are created with `inventory_agent.tools.create_model_tools(service)`. They do not include `reset_scenario`, `advance_clock`, or `receive_due`; those are human-operated utilities. `cancel_order` cancels a draft or sent order and releases its reserved budget. No LLM is initialized.
 
 Clock advances generate one deterministic supplier message for every simulated day processed. The default seed is `42`, stored in `inventory.simulation_settings`. To compare another repeatable message stream, set `INVENTORY_MESSAGE_SEED` to an integer in the process environment or Colab Secrets before creating the service; restart the app/runtime to load it. Resetting a scenario keeps the configured seed. Message content is untrusted evidence: delay claims can be passed to `get_supplier_options` as analysis-only lead-time overrides, but neither messages nor overrides change supplier master data or catalog prices.
 
@@ -39,7 +39,7 @@ Run unit tests with `python -m unittest discover -s tests`. PostgreSQL integrati
 
 `notebooks/stage3_inventory_agent.ipynb` is generated from the readable Python sources in `inventory_agent/` by running `python scripts/build_stage3_notebook.py`. The notebook embeds these sources, so Colab does not require a checkout or uploaded files. It pins its full package list in the setup cell and loads the five requested credentials/model values from Colab Secrets.
 
-Before scenario cells, the notebook probes the configured `OPENAI_MODEL` with a forced read-only tool call. Its graph uses `MessagesState`, `StateGraph`, a single agent node, `ToolNode`, `tools_condition`, `START`, and `END`, with bounded retries, timeouts, and a 30-step recursion limit. It displays assistant messages, tool calls, and tool results. Only the 13 Stage 2 tools are model-facing. Reset, clock, receipt, outcome SQL, and checkpoint administration are notebook-only.
+Before scenario cells, the notebook probes the configured `OPENAI_MODEL` with a forced read-only tool call. Its graph uses `MessagesState`, `StateGraph`, a single agent node, `ToolNode`, `tools_condition`, `START`, and `END`, with bounded retries, timeouts, and a 30-step recursion limit. It displays assistant messages, tool calls, and tool results. Only the 14 approved Stage 2 tools are model-facing. Reset, clock, receipt, outcome SQL, and checkpoint administration are notebook-only.
 
 The checkpoint connection requires a Supabase session pooler URI on port 5432 with SSL and uses `inventory_checkpoints` as `search_path`. It checks frozen checkpoint versions 0–9 and never calls runtime schema setup. Reuse the printed thread ID after a runtime restart; a scenario reset creates a new run and ID. Scripted graph routing and PostgreSQL reconnect/restore checks make no model call.
 

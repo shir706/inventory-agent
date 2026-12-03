@@ -39,6 +39,9 @@ class _DatabaseRPC:
                 data = [dict(zip((column.name for column in cursor.description), row)) for row in cursor.fetchall()]
             elif self.name == "inventory_set_message_seed":
                 data = conn.execute("SELECT public.inventory_set_message_seed(%s)", (self.params["p_seed"],)).fetchone()[0]
+            elif self.name == "inventory_cancel_order":
+                data = conn.execute("SELECT public.inventory_cancel_order(%s::uuid,%s)",
+                                    (self.params["p_po_id"], self.params.get("p_reason"))).fetchone()[0]
             else:
                 raise AssertionError(f"Unexpected integration RPC: {self.name}")
         return SimpleNamespace(data=data)
@@ -226,6 +229,49 @@ class PostgresRPCIntegrationTests(unittest.TestCase):
                 final_row = next(row for row in after_receive["stock_positions"] if row["sku"] == "toner")
                 self.assertEqual(int(final_row["on_hand"]), int(before_row["on_hand"]) + 5)
                 self.assertEqual(int(final_row["on_order"]), 0)
+        finally:
+            self._reset_to_clean_budget_run()
+
+    def test_cancel_sent_order_refunds_budget_and_prevents_receipt(self):
+        self._reset_to_clean_budget_run()
+        try:
+            service = InventoryService(_DatabaseRPCClient(self.dsn))
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                draft = self._draft(conn, "tech", f"cancel-sent-{uuid4()}", [{"sku": "toner", "quantity": 10}])
+                conn.execute("SELECT public.inventory_send_order(%s::uuid)", (draft["po_id"],))
+                before = conn.execute("SELECT public.inventory_get_supply_data('toner')").fetchone()[0]
+                before_budget = before["budget_reserved"]
+                projected_with_order = service.predict_stockout("toner")
+                canceled = service.cancel_order(draft["po_id"], "Delay reported after send")
+                self.assertEqual(canceled["status"], "cancelled")
+                self.assertEqual(canceled["previous_status"], "sent")
+                self.assertEqual(str(canceled["released_budget"]), str(before_budget))
+                snapshot = conn.execute("SELECT public.inventory_get_supply_data('toner')").fetchone()[0]
+                toner = next(row for row in snapshot["stock_positions"] if row["sku"] == "toner")
+                self.assertEqual(toner["on_order"], 0)
+                self.assertEqual(snapshot["scheduled_receipts"], [])
+                self.assertEqual(snapshot["budget_reserved"], 0)
+                self.assertEqual(service.reorder_point("toner")["on_order"], 0)
+                projected_after_cancel = service.predict_stockout("toner")
+                self.assertGreater(projected_with_order["days_to_stockout"],
+                                   projected_after_cancel["days_to_stockout"])
+                advanced = conn.execute("SELECT public.inventory_advance_clock(5)").fetchone()[0]
+                self.assertEqual(advanced["received_count"], 0)
+                status = conn.execute("SELECT status FROM inventory.purchase_orders WHERE po_id=%s::uuid",
+                                      (draft["po_id"],)).fetchone()[0]
+                self.assertEqual(status, "cancelled")
+                with self.assertRaises(psycopg.Error) as cancelled_again:
+                    with conn.transaction():
+                        service.cancel_order(draft["po_id"])
+                self.assertIn("status cancelled", str(cancelled_again.exception))
+                received_draft = self._draft(conn, "tech", f"cancel-received-{uuid4()}",
+                                             [{"sku": "toner", "quantity": 10}])
+                conn.execute("SELECT public.inventory_send_order(%s::uuid)", (received_draft["po_id"],))
+                conn.execute("SELECT public.inventory_advance_clock(5)")
+                with self.assertRaises(psycopg.Error) as received:
+                    with conn.transaction():
+                        service.cancel_order(received_draft["po_id"])
+                self.assertIn("status received", str(received.exception))
         finally:
             self._reset_to_clean_budget_run()
 

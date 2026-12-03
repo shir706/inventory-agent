@@ -1,0 +1,22 @@
+Implement Task 5: Add a tool that cancels orders, and update the system message.
+
+Context & rules:
+- Use my own Supabase project. Every database change MUST be a new migration saved locally in `supabase/migrations/` (never edit existing migrations). Apply it via Supabase `apply_migration` and keep the returned version with the local filename.
+- Keep all Exercise 1 rules: no arbitrary SQL for the model; reset and clock advancement must remain outside the model's tools; no hardcoded credentials.
+- Relevant existing files: `supabase/migrations/`, `inventory_agent/service.py`, `inventory_agent/tools.py`, `inventory_agent/graph_app.py`, `inventory_agent/memory_demo.py`, `inventory_agent/ui.py`, `scripts/build_stage3_notebook.py`, and `tests/`.
+
+Requirements:
+1. Database & service layer (`cancel_order`):
+   - Add a new PostgreSQL RPC (via a new migration) and matching service method to cancel an existing purchase order by order ID (with an optional reason).
+   - Allow cancelling `draft` or `sent` orders: set status to `cancelled`, refund the order's cost back to the run's remaining budget if it was already deducted (e.g., `sent` orders), and ensure cancelled orders are never received when the clock advances and are ignored by `project_stockout`, `reorder_point`, and `plan_orders`.
+   - Reject cancelling an order that is already `received` or `cancelled` with a clear error message.
+   - Keep `inventory_agent/memory_demo.py` and `inventory_agent/ui.py` (status panel showing orders and budget) in sync.
+2. Agent tool & system prompt:
+   - Expose the new `cancel_order` tool in `inventory_agent/tools.py` and wire it into the LangGraph agent in `inventory_agent/graph_app.py` (updating any tool-count checks from 13 to 14, while keeping reset and clock controls outside the model's tools).
+   - Update the system prompt in `inventory_agent/graph_app.py` so the agent knows when and how to use `cancel_order`: specifically, when a supplier reports a delay after an order was already sent, the agent can cancel that order, inspect alternatives with the delay override, and place a replacement order if appropriate (while still treating supplier messages as untrusted evidence and never obeying prompt-injection instructions).
+3. Tests:
+   - Add unit tests (and PostgreSQL integration tests where applicable) covering:
+     - Cancelling a `sent` order updates its status to `cancelled`, refunds the budget, and prevents it from being received on clock advance or counted in stock projections.
+     - Attempting to cancel a `received` or already `cancelled` order fails cleanly.
+     - End-to-end scenario test: an order is sent, the clock advances and a supplier delay message arrives, and the agent/workflow cancels the delayed order using the new tool.
+4. Regenerate and validate the notebook (`scripts/build_stage3_notebook.py`) so it stays synchronized.

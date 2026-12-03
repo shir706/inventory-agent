@@ -12,6 +12,84 @@ class MemoryDemoTests(unittest.TestCase):
         self.memory = MemoryDemoClient()
         self.service = InventoryService(self.memory)
 
+    def test_cancel_sent_order_refunds_budget_and_removes_receipt_projection(self):
+        self.memory.reset("budget")
+        draft = self.service.create_purchase_order("tech", "budget:tech", [{"sku": "toner", "quantity": 10}])
+        self.service.send_purchase_order(draft["po_id"])
+        reserved = Decimal(self.service.list_inventory()[0]["budget_reserved"])
+        projected_with_order = self.service.predict_stockout("toner")
+        canceled = self.service.cancel_order(draft["po_id"], "Supplier delay makes delivery unsuitable")
+        self.assertEqual(canceled["status"], "cancelled")
+        self.assertEqual(canceled["previous_status"], "sent")
+        self.assertEqual(Decimal(canceled["released_budget"]), reserved)
+        snapshot = self.service._snapshot()
+        self.assertEqual(Decimal(snapshot["budget_reserved"]), Decimal("0"))
+        self.assertEqual(self.service._positions(snapshot)["toner"]["on_order"], 0)
+        self.assertEqual(snapshot["scheduled_receipts"], [])
+        reorder = self.service.reorder_point("toner")
+        self.assertEqual(reorder["on_order"], 0)
+        self.assertEqual(self.service.plan_orders()["budget_available_before_plan"], "20000.00")
+        projected_after_cancel = self.service.predict_stockout("toner")
+        self.assertGreater(projected_with_order["days_to_stockout"], projected_after_cancel["days_to_stockout"])
+        self.assertEqual(self.memory.orders[0]["status"], "cancelled")
+        advanced = self.memory.call("inventory_advance_clock", {"p_days": 5})
+        self.assertEqual(advanced["received_count"], 0)
+        self.assertEqual(self.memory.orders[0]["status"], "cancelled")
+
+    def test_cancel_rejects_received_and_already_cancelled_orders(self):
+        self.memory.reset("budget")
+        first = self.service.create_purchase_order("tech", "budget:tech", [{"sku": "toner", "quantity": 10}])
+        self.service.send_purchase_order(first["po_id"])
+        self.memory.call("inventory_advance_clock", {"p_days": 5})
+        with self.assertRaisesRegex(ValueError, "status received"):
+            self.service.cancel_order(first["po_id"])
+        self.memory.reset("budget")
+        second = self.service.create_purchase_order("tech", "budget:tech", [{"sku": "toner", "quantity": 10}])
+        self.service.cancel_order(second["po_id"])
+        with self.assertRaisesRegex(ValueError, "status cancelled"):
+            self.service.cancel_order(second["po_id"])
+
+    def test_agent_workflow_cancels_sent_order_after_delay_message(self):
+        from langchain_core.messages import AIMessage
+        from langgraph.checkpoint.memory import MemorySaver
+        from inventory_agent.graph_app import build_graph
+
+        self.memory = MemoryDemoClient(message_seed=16)
+        self.service = InventoryService(self.memory)
+        self.memory.reset("budget")
+        draft = self.service.create_purchase_order("desk", "budget:desk", [{"sku": "file_boxes", "quantity": 15}])
+        self.service.send_purchase_order(draft["po_id"])
+        self.memory.call("inventory_advance_clock", {"p_days": 1})
+        delay = next(message for message in self.service.get_supplier_messages()
+                     if message.get("generated") and message["message_kind"] == "delay")
+        self.assertEqual((delay["supplier_id"], delay["sku"]), ("desk", "file_boxes"))
+
+        class CancelAfterEvidenceModel:
+            def __init__(self):
+                self.tool_names = ()
+                self.turn = 0
+
+            def bind_tools(self, tools):
+                self.tool_names = tuple(tool.name for tool in tools)
+                return self
+
+            def invoke(self, _messages):
+                self.turn += 1
+                if self.turn == 1:
+                    return AIMessage(content="", tool_calls=[{"name": "cancel_order",
+                        "args": {"po_id": draft["po_id"], "reason": "Verified supplier delay"},
+                        "id": "cancel-delayed-order", "type": "tool_call"}])
+                return AIMessage(content="Cancelled the delayed order based on the supplier evidence.")
+
+        model = CancelAfterEvidenceModel()
+        graph, tools = build_graph(self.service, model, MemorySaver())
+        result = graph.invoke({"messages": [{"role": "user", "content": "The supplier reported a delay."}]},
+                              config={"configurable": {"thread_id": "cancel-delay-flow"}})
+        self.assertIn("cancel_order", model.tool_names)
+        self.assertEqual(len(tools), 14)
+        self.assertEqual(self.memory.orders[0]["status"], "cancelled")
+        self.assertIn("Cancelled the delayed order", result["messages"][-1].content)
+
     def test_anomaly_uses_annotated_sale_and_fixed_90_day_denominator(self):
         self.memory.reset("anomaly")
         row = self.service.get_sales_history("pens", "2026-02-14", "2026-02-14")[0]

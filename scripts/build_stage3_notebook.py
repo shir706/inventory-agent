@@ -28,7 +28,7 @@ def main():
 
 Self-contained Python 3.12 Colab notebook. It embeds current application code from readable repository sources; no project-file download/upload or repository-local imports at runtime.
 
-The explicit graph uses `MessagesState`, `StateGraph`, one agent node, `ToolNode`, `tools_condition`, `START`, and `END`. Only 13 tested Stage 2 tools are visible to the model. No baseline, subagents, approval/interrupt flow, arbitrary SQL, reset/clock/receipt tools, or real supplier communication. Every assistant message, tool call, and result is displayed.
+The explicit graph uses `MessagesState`, `StateGraph`, one agent node, `ToolNode`, `tools_condition`, `START`, and `END`. Only 14 tested Stage 2 tools are visible to the model. No baseline, subagents, approval/interrupt flow, arbitrary SQL, reset/clock/receipt tools, or real supplier communication. Every assistant message, tool call, and result is displayed.
 
 Set Colab Secrets `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPABASE_KEY`, and `SUPABASE_DB_URI`. Use the Supabase session-pooler URI on port 5432 with SSL. The already-applied checkpoint migration `20261128143828_inventory_checkpoints_langgraph_3_2_1` is checked through version 9; runtime never migrates. Save the printed unique thread ID; paste the same ID after runtime restart. Resetting a scenario creates a new run and thread.
 
@@ -54,7 +54,7 @@ for _name in SECRET_NAMES:
 print("All five required Colab Secrets loaded; values hidden.")"""),
         markdown("## 3. Embedded deterministic Stage 2 inventory service"),
         python(embedded("service.py")),
-        markdown("## 4. Typed model tools (13 only)"),
+        markdown("## 4. Typed model tools (14 only)"),
         python(embedded("tools.py", ("from .service import InventoryService\n",))),
         markdown("## 5. Supabase client setup"),
         python(embedded("client.py", ("    from .service import InventoryService\n",))),
@@ -71,8 +71,8 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.postgres import PostgresSaver
 service = create_inventory_service()
 model_tools = create_model_tools(service)
-assert len(model_tools) == 13 and tuple(t.name for t in model_tools) == MODEL_TOOL_NAMES
-print("RPC client ready; only the 13 approved tools are available to the model.")"""),
+assert len(model_tools) == 14 and tuple(t.name for t in model_tools) == MODEL_TOOL_NAMES
+print("RPC client ready; only the 14 approved tools are available to the model.")"""),
         markdown("## 10. Validate model access and tool-calling support before scenarios\n\nThis small forced `list_inventory` tool-call probe is not executed; it only confirms the configured model can return it."),
         python("""if not OPENAI_MODEL.strip():
     raise RuntimeError("Set OPENAI_MODEL to a model available to your account.")

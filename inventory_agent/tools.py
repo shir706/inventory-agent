@@ -97,6 +97,11 @@ class SendOrderInput(ToolInput):
     po_id: str = Field(description="Purchase-order UUID returned by create_purchase_order")
 
 
+class CancelOrderInput(ToolInput):
+    po_id: str = Field(description="Current-run draft or sent purchase-order UUID")
+    reason: str | None = Field(default=None, max_length=1000, description="Optional concise reason for the audit record")
+
+
 class StockoutInput(ToolInput):
     sku: str
     exclude_sale_ids: list[str] = Field(default_factory=list)
@@ -134,6 +139,7 @@ def create_model_tools(service: InventoryService) -> list[Any]:
         (service.plan_orders, PlanInput, "plan_orders", "Build an urgency-first, evidence-based plan within the database budget and SKU caps. Groups by supplier and shrinks by packs; heuristic, not globally optimal."),
         (create_purchase_order_tool, CreateOrderInput, "create_purchase_order", "Create a validated simulated draft using the fixed scenario:supplier idempotency key. The active catalog/backend sets prices and validates pack, MOQ, supplier minimum, idempotency, cumulative cap, and shared budget."),
         (service.send_purchase_order, SendOrderInput, "send_purchase_order", "Send a validated draft through the idempotent database RPC."),
+        (service.cancel_order, CancelOrderInput, "cancel_order", "Cancel a current-run draft or sent order when a verified operational change makes it unsuitable. This releases its reserved budget; received or already cancelled orders cannot be cancelled."),
         (service.log_decision, DecisionInput, "log_decision", "Record a bounded decision and evidence object in the current run for audit."),
     ]
     return [
@@ -150,7 +156,7 @@ def create_model_tools(service: InventoryService) -> list[Any]:
 MODEL_TOOL_NAMES = (
     "list_inventory", "get_sales_history", "get_supplier_options", "get_supplier_messages",
     "estimate_demand", "calculate_eoq", "reorder_point", "predict_stockout",
-    "order_total_cost", "plan_orders", "create_purchase_order", "send_purchase_order", "log_decision",
+    "order_total_cost", "plan_orders", "create_purchase_order", "send_purchase_order", "cancel_order", "log_decision",
 )
 
 

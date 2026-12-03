@@ -735,6 +735,16 @@ class InventoryService:
         """Send a validated draft through the idempotent send RPC."""
         return dict(self._rpc("inventory_send_order", {"p_po_id": po_id}))
 
+    def cancel_order(self, po_id: str, reason: str | None = None) -> dict[str, Any]:
+        """Cancel a current-run draft or sent order and release its reserved budget."""
+        if not isinstance(po_id, str) or not po_id.strip():
+            raise ValueError("po_id is required")
+        if reason is not None and (not isinstance(reason, str) or len(reason) > 1000):
+            raise ValueError("reason must be at most 1000 characters")
+        return dict(self._rpc("inventory_cancel_order", {
+            "p_po_id": po_id.strip(), "p_reason": reason,
+        }))
+
     def log_decision(self, decision: str, rationale: str, evidence: Mapping[str, Any] | None = None) -> int:
         """Store a concise decision record through its bounded database RPC."""
         value = self._rpc("inventory_log_decision", {

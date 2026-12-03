@@ -109,9 +109,9 @@ def create_app(*, service: Any = None, graph: Any = None, checkpoint_pool: Any =
         checkpoint_pool, _ = connect_checkpoint_store(db_uri)
         graph, tools = open_agent(service, ChatOpenAI(model=model_name, api_key=api_key, timeout=45, max_retries=2),
                                   PostgresSaver(checkpoint_pool))
-        if len(tools) != 13:
+        if len(tools) != 14:
             close_checkpoint_pool(checkpoint_pool)
-            raise RuntimeError("Expected the approved 13 model-facing tools")
+            raise RuntimeError("Expected the approved 14 model-facing tools")
     elif checkpoint_pool is None:
         raise ValueError("Pass checkpoint_pool when injecting a prebuilt graph")
 
