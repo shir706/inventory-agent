@@ -1,0 +1,16 @@
+Implement Task 1: Add a Gradio browser UI for the inventory agent in this repository.
+
+Context & existing files:
+- Graph & agent entrypoints live in `inventory_agent/graph_app.py` (`open_agent`, `new_thread_id`, `turn_config`, `run_turn`) and `inventory_agent/postgres_checkpoint.py`.
+- Simulation control helpers (`reset_scenario`, `advance_clock`, `receive_due`, `check_outcome`) live in `inventory_agent/notebook_utils.py` and `inventory_agent/service.py`.
+- Keep all Exercise 1 rules: do not expose reset or clock advancement as model tools; never give the model arbitrary SQL; load secrets/DB credentials strictly from environment variables or Colab Secrets, never from UI inputs or hardcoded values.
+
+Requirements:
+1. Create a Gradio app module (e.g., `inventory_agent/ui.py` or `app.py`, and wire it cleanly into the package/notebook) that lets a manager chat with the exact same LangGraph agent, tools, and Supabase/PostgreSQL database used in the notebook.
+2. Persist conversation continuity across page reloads using `thread_id` (e.g., via Gradio state / browser URL query parameter or local storage) backed by `PostgresSaver`.
+3. Provide explicit human-only UI controls (buttons/dropdowns outside the model's toolset) to:
+   - Select and reset a scenario (which also starts a fresh `thread_id` and clears/updates the displayed chat/state).
+   - Advance the simulated clock forward (by days or target date) and process due receipts.
+4. Display a live status panel showing the current simulated date, remaining budget, and current run's purchase orders (including status and lines), refreshing automatically after every agent turn, reset, or clock advance.
+5. Add unit/smoke tests verifying the UI state helpers, thread persistence wiring, and that reset/clock controls remain excluded from the agent's 13 model-facing tools.
+6. Update the notebook generator/notebook if applicable, run `python -m pytest -q`, and ensure all tests pass without printing or storing any credentials.

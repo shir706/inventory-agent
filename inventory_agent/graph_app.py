@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -36,6 +37,27 @@ If a write call times out or returns an ambiguous error, do not claim it failed 
 create a fresh key. Tell the user the outcome may be uncertain, inspect existing orders, and
 retry only with the same stable key and unchanged payload.
 """
+
+
+def new_thread_id(scenario: str) -> str:
+    """Create a fresh, scenario-labelled ID for PostgresSaver continuity."""
+    from .notebook_utils import SCENARIOS
+
+    if scenario not in SCENARIOS:
+        raise ValueError("Unknown inventory scenario")
+    return f"inventory:{scenario}:{uuid4()}"
+
+
+def turn_config(thread_id: str) -> dict[str, Any]:
+    """Return the shared LangGraph checkpoint configuration for a conversation."""
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        raise ValueError("Pass an explicit, unique thread ID")
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 30}
+
+
+def open_agent(service: Any, model: Any, checkpointer: Any):
+    """Open the same approved 13-tool graph used by the notebook and browser UI."""
+    return build_graph(service, model, checkpointer=checkpointer)
 
 
 def build_graph(service: Any, model: Any, checkpointer: Any = None, system_prompt: str = SYSTEM_PROMPT):
@@ -75,7 +97,7 @@ def run_turn(graph: Any, prompt: str, thread_id: str, *, display=print) -> dict[
     """Run one persisted turn and display every assistant/tool/result message."""
     if not thread_id or not isinstance(thread_id, str):
         raise ValueError("Pass an explicit, unique thread ID")
-    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 30}
+    config = turn_config(thread_id)
     result: dict[str, Any] = {}
     try:
         for update in graph.stream(

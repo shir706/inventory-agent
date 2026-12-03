@@ -19,6 +19,10 @@ The checkpoint DDL freezes `langgraph-checkpoint-postgres==3.2.1`, upstream Post
 
 Install the pinned Python dependencies with `python -m pip install -r requirements.txt`.
 
+## Browser UI
+
+The optional Gradio manager UI is the same graph, service, 13 model tools, and PostgreSQL checkpoint store as the notebook. Configure `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPABASE_KEY`, and `SUPABASE_DB_URI` as environment variables (or Colab Secrets where available); the UI never accepts credentials. Start it with `python -m inventory_agent.ui`. Gradio browser state retains the conversation thread ID across reloads, with messages restored from `PostgresSaver`. The reset and clock/receipt controls are human-operated UI actions and are not agent tools.
+
 ## Stage 2
 
 Python 3.12 is pinned in `.python-version` and required in `pyproject.toml`. `inventory_agent.client.create_inventory_service()` reads `SUPABASE_URL` and `SUPABASE_KEY` from environment variables first, then Colab Secrets. It never prints them. Runtime reads and writes use narrow public RPCs; the create-order tool sends only SKU and integer quantity, and PostgreSQL calculates every price.

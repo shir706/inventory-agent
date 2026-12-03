@@ -9,5 +9,6 @@ orjson==3.11.5
 psycopg==3.3.9
 psycopg-binary==3.3.9
 psycopg-pool==3.3.3
-pydantic==2.12.5
+pydantic<2.12,>=2.11.0
+gradio==5.49.1
 typing-extensions==4.15.0

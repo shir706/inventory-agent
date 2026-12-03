@@ -16,6 +16,7 @@ dependencies = [
   "psycopg==3.3.9",
   "psycopg-pool==3.3.3",
   "pydantic==2.12.5",
+  "gradio==5.49.1",
 ]
 
 [tool.setuptools.packages.find]
