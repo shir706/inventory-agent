@@ -181,6 +181,51 @@ class InventoryServiceTests(unittest.TestCase):
         self.assertEqual(prediction["stockout_date"], "2026-03-05")
         self.assertEqual(prediction["on_order"], 10)
 
+    def test_reorder_point_does_not_let_late_receipt_mask_stockout(self):
+        p = product("paper", "Paper", [supplier("west", "5.60", lead=3)],
+                    on_hand=80, safety=40, cap=1200, ordered=200)
+        data = snapshot(
+            [p], scenario="disruption",
+            receipts=[{"sku": "paper", "quantity": 200, "expected_date": "2026-03-12", "po_id": "late"}],
+            positions={"paper": {"sku": "paper", "on_hand": 80, "safety_stock": 40, "on_order": 200}},
+        )
+        service = self.service(data, {"paper": daily_rows("paper", 20)})
+        reorder = service.reorder_point("paper", lead_days_override=3)
+        projection = service.predict_stockout("paper")
+        self.assertEqual(projection["stockout_date"], "2026-03-05")
+        self.assertEqual(reorder["receipts_within_lead_time"], 0)
+        self.assertTrue(reorder["reorder_needed"])
+
+    def test_plan_warns_when_late_receipt_and_budget_leave_deadline_gap(self):
+        p = product("paper", "Paper", [supplier("north", 5, lead=2), supplier("west", "5.60", lead=3)],
+                    on_hand=160, safety=40, cap=1200, ordered=200)
+        data = snapshot(
+            [p], scenario="disruption", budget=20000, reserved=19700,
+            receipts=[{"sku": "paper", "quantity": 200, "expected_date": "2026-03-12", "po_id": "late"}],
+            positions={"paper": {"sku": "paper", "on_hand": 160, "safety_stock": 40, "on_order": 200}},
+            messages=[{"supplier_id": "north", "subject": "Paper lead-time change",
+                       "body": "A supply disruption moves master paper lead time from 2 days to 21 days."}],
+        )
+        plan = self.service(data, {"paper": daily_rows("paper", 20)}).plan_orders()
+        self.assertEqual(plan["plans_by_sku"][0]["supplier_id"], "west")
+        self.assertTrue(plan["warnings"])
+        self.assertIn("below", plan["plans_by_sku"][0]["deadline_coverage_warning"])
+
+    def test_plan_warns_when_receipt_arrives_after_deadline(self):
+        p = product("paper", "Paper", [supplier("north", 5, lead=2), supplier("west", "5.60", lead=3)],
+                    on_hand=160, safety=40, cap=1200, ordered=200)
+        data = snapshot(
+            [p], scenario="disruption", budget=20000, reserved=19700,
+            receipts=[{"sku": "paper", "quantity": 200, "expected_date": "2026-03-16", "po_id": "late"}],
+            positions={"paper": {"sku": "paper", "on_hand": 160, "safety_stock": 40, "on_order": 200}},
+            messages=[{"supplier_id": "north", "subject": "Paper lead-time change",
+                       "body": "A supply disruption moves master paper lead time from 2 days to 21 days."}],
+        )
+        plan = self.service(data, {"paper": daily_rows("paper", 20)}).plan_orders()
+        self.assertEqual(plan["plans_by_sku"][0]["supplier_id"], "west")
+        self.assertTrue(plan["warnings"])
+        self.assertIn("below", plan["plans_by_sku"][0]["deadline_coverage_warning"])
+
     def test_disruption_switches_from_north_to_west(self):
         p = product("paper", "Paper", [supplier("north", 5, lead=2), supplier("west", "5.60", lead=3)],
                     on_hand=160, safety=40, cap=1200)

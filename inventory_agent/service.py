@@ -370,12 +370,28 @@ class InventoryService:
         daily = dec(demand["average_daily_demand"])
         safety = Decimal(int(product["safety_stock"]))
         point = daily * lead_days + safety
-        position = int(product["on_hand"]) + int(product.get("on_order", 0))
+        on_hand = int(product["on_hand"])
+        as_of = as_date(context["simulated_date"])
+        lead_horizon = as_of + timedelta(days=lead_days)
+        receipts_in_horizon = sum(
+            int(receipt["quantity"])
+            for receipt in snapshot.get("scheduled_receipts", [])
+            if receipt.get("sku") == sku and as_date(receipt["expected_date"]) <= lead_horizon
+        )
+        position = on_hand + receipts_in_horizon
+        projection = self._stockout_from_snapshot(sku, daily, snapshot)
+        stockout_before_replenishment = (
+            projection.get("stockout_date") is not None
+            and as_date(projection["stockout_date"]) <= lead_horizon
+        )
         return {"sku": sku, "daily_demand": str(daily), "lead_days": lead_days,
                 "lead_time_source": "analysis_override" if lead_days_override is not None else default_source,
                 "safety_stock": str(safety), "reorder_point": str(point),
-                "on_hand": int(product["on_hand"]), "on_order": int(product.get("on_order", 0)),
-                "inventory_position": position, "reorder_needed": Decimal(position) <= point}
+                "on_hand": on_hand, "on_order": int(product.get("on_order", 0)),
+                "receipts_within_lead_time": receipts_in_horizon,
+                "inventory_position": position,
+                "stockout_before_replenishment": stockout_before_replenishment,
+                "reorder_needed": stockout_before_replenishment or Decimal(position) <= point}
 
     def _stockout_from_snapshot(
         self, sku: str, daily_demand: Decimal, snapshot: Mapping[str, Any]
@@ -422,6 +438,39 @@ class InventoryService:
                     [{"expected_date": day.isoformat(), "quantity": qty} for day, qty in receipts.items()],
                     key=lambda row: row["expected_date"]),
                 "inevitable_delivery_gap": False}
+
+    def _deadline_shortfall_units(
+        self,
+        sku: str,
+        daily_demand: Decimal,
+        snapshot: Mapping[str, Any],
+        safety_stock: int,
+        additional_receipt: tuple[date, int] | None = None,
+    ) -> Decimal:
+        """Project receipts on their dates and return unmet sales plus the safety-stock gap."""
+        context = self._context(snapshot)
+        start = as_date(context["simulated_date"])
+        deadline = as_date(context["deadline"])
+        if start > deadline or daily_demand <= 0:
+            return ZERO
+        position = self._positions(snapshot).get(sku, {})
+        product = self._product_map(context).get(sku, {})
+        balance = Decimal(int(position.get("on_hand", product.get("on_hand", 0))))
+        receipts: dict[date, int] = defaultdict(int)
+        for receipt in snapshot.get("scheduled_receipts", []):
+            if receipt.get("sku") == sku:
+                receipts[as_date(receipt["expected_date"])] += int(receipt["quantity"])
+        if additional_receipt is not None and additional_receipt[0] <= deadline:
+            receipts[additional_receipt[0]] += additional_receipt[1]
+        unmet = ZERO
+        for offset in range((deadline - start).days + 1):
+            current = start + timedelta(days=offset)
+            balance += Decimal(receipts.get(current, 0))
+            if current < deadline:
+                sold = min(balance, daily_demand)
+                unmet += daily_demand - sold
+                balance -= sold
+        return unmet + max(ZERO, Decimal(safety_stock) - balance)
 
     def predict_stockout(
         self, sku: str, exclude_sale_ids: Sequence[str] = ()
@@ -550,10 +599,21 @@ class InventoryService:
             suppliers = self.get_supplier_options(sku)
             fastest_lead = min((self._effective_lead(sku, o, context)[0] for o in suppliers), default=0)
             reorder = daily * fastest_lead + Decimal(int(product.get("safety_stock", 0)))
-            inventory_position = int(position.get("on_hand", product.get("on_hand", 0))) + int(position.get("on_order", 0))
+            on_hand = int(position.get("on_hand", product.get("on_hand", 0)))
             days = stockout["days_to_stockout"]
             urgency = int(days) if days is not None else 366
             deadline_horizon = max(0, (as_date(context["deadline"]) - as_date(context["simulated_date"])).days)
+            deadline = as_date(context["deadline"])
+            stockout_date = as_date(stockout["stockout_date"]) if stockout.get("stockout_date") else None
+            coverage_cutoff = min(deadline, stockout_date) if stockout_date else deadline
+            timely_receipts = sum(
+                int(receipt["quantity"])
+                for receipt in snapshot.get("scheduled_receipts", [])
+                if receipt.get("sku") == sku and as_date(receipt["expected_date"]) <= coverage_cutoff
+            )
+            # Late receipts do not erase an earlier stockout and receipts past the
+            # planning deadline cannot contribute to deadline coverage.
+            inventory_position = on_hand + timely_receipts
             needed = daily > 0 and (Decimal(inventory_position) <= reorder
                                     or (days is not None and days <= min(366, deadline_horizon)))
             if needed:
@@ -565,6 +625,7 @@ class InventoryService:
         budget_remaining = max(ZERO, dec(context["budget"]) - dec(snapshot.get("budget_reserved", context.get("budget_reserved", 0))))
         planned: list[dict[str, Any]] = []
         skipped = []
+        warnings: list[str] = []
         initial_budget = budget_remaining
         for profile in profiles:
             sku, daily = profile["sku"], profile["daily"]
@@ -627,12 +688,23 @@ class InventoryService:
                                 "delivery_gap_days": gap_days, "inevitable_delivery_gap": gap_days > 0,
                                 "estimated_uncovered_units": str(daily * gap_days),
                                 "budget_after_order": money(initial_budget - dec(final_cost["total"]))}
+            proposed_arrival = as_date(context["simulated_date"]) + timedelta(days=chosen["lead_days"])
+            uncovered = self._deadline_shortfall_units(
+                sku, daily, snapshot, int(product.get("safety_stock", 0)),
+                (proposed_arrival, chosen["quantity"]),
+            )
+            if uncovered > 0:
+                warning = (f"{sku}: the proposed quantity of {chosen['quantity']} units is below the amount needed to "
+                           f"cover through {context['deadline']}; an estimated {money(uncovered)} units remain uncovered, "
+                           f"including any gap before a receipt arrives.")
+                profile["plan"]["deadline_coverage_warning"] = warning
+                warnings.append(warning)
         costs = self._basket_cost(planned, snapshot) if planned else {"supplier_orders": [], "merchandise_total": "0.00", "total": "0.00", "currency": context.get("currency", "USD")}
         return {"scenario": context["scenario"], "run_id": context["run_id"], "simulated_date": context["simulated_date"],
                 "deadline": context["deadline"], "budget": money(dec(context["budget"])),
                 "budget_available_before_plan": money(initial_budget), "orders": costs["supplier_orders"],
                 "total": costs["total"], "plans_by_sku": [row["plan"] | {"sku": row["sku"]} for row in profiles if row.get("plan")],
-                "skipped": skipped,
+                "skipped": skipped, "warnings": warnings,
                 "heuristic": "Urgency-first, then delivery-gap days, incremental delivered cost, and lead time. Budget shrink respects supplier packs. This is not a global optimum."}
 
     def create_purchase_order(

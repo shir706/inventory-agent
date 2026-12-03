@@ -1,0 +1,22 @@
+Implement Task 4: Make `reorder_point` and `plan_orders` count sent orders only from the day they arrive.
+
+Context & rules:
+- Keep all Exercise 1 rules: any database change (if needed) must be a new migration; never give the model arbitrary SQL; keep reset and clock advancement outside the model's tools; no hardcoded credentials.
+- Relevant existing files: `inventory_agent/tools.py`, `inventory_agent/service.py`, `inventory_agent/memory_demo.py`, `scripts/build_stage3_notebook.py`, and `tests/`.
+- Reference `project_stockout`, which already adds each sent order on its arrival date.
+
+Requirements:
+1. Update `reorder_point`:
+   - Do not blindly add all sent orders to on-hand stock regardless of arrival date.
+   - Count a sent order only from its arrival date (i.e., evaluate stock/stockout across the lead-time horizon so an order arriving after the shelf runs out does not mask a reorder need).
+2. Update `plan_orders`:
+   - Count sent orders only from their arrival date when computing how much stock is needed to cover through the deadline (March 15).
+   - If an order arrives too late to prevent a shortfall before the deadline, or arrives after March 15, and the remaining budget cannot cover the needed quantity, `plan_orders` must warn that its proposed quantity covers less than the deadline needs.
+3. Preserve baseline behavior when nothing is on order:
+   - In the disruption scenario with North's reported delay and no existing sent orders, `plan_orders` must still propose 520 reams from West for $2,937.
+4. Add unit tests covering all required checks:
+   - Paper (PAP-A4) with 80 reams on hand and a sent order of 200 reams arriving on March 12: paper runs out on March 5, so `reorder_point` with a 3-day lead time reports paper below its reorder point.
+   - Paper with its usual 160 reams, a sent order of 200 reams arriving on March 12, and $300 of budget left: `plan_orders` warns that its quantity covers less than the deadline needs.
+   - Same warning appears when the sent order arrives after March 15.
+   - Disruption scenario with nothing on order and North's reported delay still proposes 520 reams from West for $2,937.
+5. Keep all earlier tests passing and regenerate/validate the notebook (`scripts/build_stage3_notebook.py`) so it stays synchronized.
