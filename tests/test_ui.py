@@ -47,7 +47,7 @@ class InventoryUITests(unittest.TestCase):
     def test_reset_and_clock_controls_are_not_model_tools(self):
         self.assertEqual(len(MODEL_TOOL_NAMES), 13)
         for name in ("reset_scenario", "advance_clock", "receive_due", "inventory_reset_demo",
-                     "inventory_advance_clock", "inventory_receive_due"):
+                     "inventory_advance_clock", "inventory_receive_due", "inventory_set_message_seed"):
             self.assertNotIn(name, MODEL_TOOL_NAMES)
 
     def test_chat_history_skips_system_messages_and_formats_tool_results(self):

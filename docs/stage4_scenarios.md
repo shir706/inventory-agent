@@ -66,6 +66,10 @@ The simulated date means “today, not yet sold.” Advancing from date A to dat
 
 The PAP-A4 benchmark is 20, 22, 20, 20, 22, 24, and 12 reams sold March 1–7 (140 total), leaving 20 reams on March 8. Advancing to March 10 sells those 20 on March 8 and records 22 unmet units on March 9. The 90-day estimate ending March 10 covers Dec 11–Mar 10; March 10 is counted as a missing zero day because it is not sold yet.
 
+## Seeded supplier messages
+
+Each processed day also creates one deterministic supplier message from a supplier that offers an active SKU. The memory demo uses the same seed/date hash and message types as the database RPC. Default seed `42` is stored in `inventory.simulation_settings`; override it with `INVENTORY_MESSAGE_SEED` before service startup. Generated delays, price notices, routine confirmations, and occasional injection messages are all untrusted evidence. The clock tests cover repeatability, supplier/date validity, analysis-only delay overrides, and injection reporting without catalog changes.
+
 Earlier behavior checks and demos were updated:
 
 - `test_repeat_safe_draft_send_receive_stock_transitions` and `test_draft_send_receive_transitions_and_repeat_safety` now advance through the due date and expect the clock RPC to receive before daily sales; final on-hand includes both the receipt and that day’s demand.

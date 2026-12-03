@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, localcontext
+import re
 from typing import Any, Mapping, Sequence
 
 MONEY = Decimal("0.01")
@@ -119,18 +120,38 @@ class InventoryService:
         )
         return [dict(row) for row in (data or [])]
 
-    def get_supplier_options(self, sku: str) -> list[dict[str, Any]]:
-        """Return catalog pricing and supplier terms, including quantity breaks."""
+    def get_supplier_options(
+        self, sku: str, supplier_id: str | None = None, lead_days_override: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return catalog options with an optional evidence-based, analysis-only lead override."""
+        if lead_days_override is not None and (
+            isinstance(lead_days_override, bool) or not isinstance(lead_days_override, int) or lead_days_override < 0
+        ):
+            raise ValueError("lead_days_override must be a nonnegative integer")
+        if lead_days_override is not None and not supplier_id:
+            raise ValueError("supplier_id is required with a lead-time override")
         snapshot = self._snapshot(sku)
         context = self._context(snapshot)
+        if lead_days_override is not None and not any(
+            self._message_lead(message, sku, str(supplier_id)) == lead_days_override
+            for message in context.get("supplier_messages", [])
+        ):
+            raise ValueError("lead-time override must match a current supplier delay message")
         product = self._product_map(context).get(sku)
         if product is None:
             raise ValueError(f"SKU {sku!r} is not active in the current scenario")
         terms = self._terms(snapshot)
         options = []
         for raw in product.get("suppliers", []):
+            if supplier_id is not None and str(raw["supplier_id"]) != supplier_id:
+                continue
             option = dict(raw)
             option.update(terms.get(str(option["supplier_id"]), {}))
+            option["effective_lead_days"] = int(option["lead_days"])
+            option["lead_time_source"] = "supplier catalog"
+            if lead_days_override is not None and str(option["supplier_id"]) == supplier_id:
+                option["effective_lead_days"] = lead_days_override
+                option["lead_time_source"] = "untrusted supplier message; analysis only"
             option["unit_price"] = money(dec(raw["unit_price"]))
             option["price_breaks"] = [
                 {"min_quantity": int(br["quantity"]), "unit_price": money(dec(br["unit_price"]))}
@@ -152,6 +173,12 @@ class InventoryService:
             messages = [m for m in messages if m.get("supplier_id") == supplier_id
                         or m.get("supplier") in {supplier_id, name}]
         return [dict(message) for message in messages]
+
+    def set_message_seed(self, seed: int) -> dict[str, Any]:
+        """Set deterministic message generation through a narrow human/service RPC."""
+        if isinstance(seed, bool) or not isinstance(seed, int) or not -(2**63) <= seed < 2**63:
+            raise ValueError("message seed must be a signed 64-bit integer")
+        return dict(self._rpc("inventory_set_message_seed", {"p_seed": seed}))
 
     def estimate_demand(
         self,
@@ -470,11 +497,32 @@ class InventoryService:
 
     def _effective_lead(self, sku: str, option: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, str]:
         lead = int(option["lead_days"])
+        for message in reversed(context.get("supplier_messages", [])):
+            reported_lead = self._message_lead(message, sku, str(option["supplier_id"]))
+            if reported_lead is not None:
+                return reported_lead, "untrusted supplier delay message; analysis only"
         if context.get("scenario") == "disruption" and sku == "paper" and option["supplier_id"] == "north":
             for message in context.get("supplier_messages", []):
                 if message.get("subject") == "Paper lead-time change" and "from 2 days to 21 days" in str(message.get("body", "")):
                     return 21, "scenario's recorded Paper lead-time change message; analysis only"
         return lead, "supplier catalog lead time"
+
+    @staticmethod
+    def _message_lead(message: Mapping[str, Any], sku: str, supplier_id: str) -> int | None:
+        """Read structured generated delays and the original disruption fixture as evidence."""
+        if (message.get("message_kind") == "delay" and message.get("sku") == sku
+                and message.get("supplier_id") == supplier_id):
+            value = message.get("lead_days")
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+        # Preserve the original fixed Exercise 1 disruption fixture, whose schema
+        # predates structured message metadata. This only recognizes that exact record.
+        if (sku == "paper" and supplier_id == "north"
+                and message.get("subject") == "Paper lead-time change"):
+            match = re.search(r"from\s+\d+\s+days\s+to\s+(\d+)\s+days", str(message.get("body", "")))
+            if match:
+                return int(match.group(1))
+        return None
 
     def plan_orders(
         self,

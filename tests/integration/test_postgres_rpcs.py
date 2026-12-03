@@ -37,6 +37,8 @@ class _DatabaseRPC:
                 cursor = conn.execute("SELECT * FROM public.inventory_get_sales_history(%s,%s,%s)",
                                       (self.params["p_sku"], self.params["p_start_date"], self.params["p_end_date"]))
                 data = [dict(zip((column.name for column in cursor.description), row)) for row in cursor.fetchall()]
+            elif self.name == "inventory_set_message_seed":
+                data = conn.execute("SELECT public.inventory_set_message_seed(%s)", (self.params["p_seed"],)).fetchone()[0]
             else:
                 raise AssertionError(f"Unexpected integration RPC: {self.name}")
         return SimpleNamespace(data=data)
@@ -90,6 +92,7 @@ class PostgresRPCIntegrationTests(unittest.TestCase):
         with psycopg.connect(cls.dsn, autocommit=True) as conn:
             conn.execute("SELECT public.inventory_reset_demo()")
             conn.execute("SELECT public.inventory_select_scenario('budget')")
+            conn.execute("SELECT public.inventory_set_message_seed(42)")
 
     def setUp(self):
         with psycopg.connect(self.dsn) as conn:
@@ -294,6 +297,67 @@ class PostgresRPCIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["simulated_date"], "2026-03-17")
                 self.assertEqual(row[0], 0)
                 self.assertGreater(row[1], 0)
+        finally:
+            self._reset_to_clean_budget_run()
+
+    def test_clock_generates_repeatable_supplier_evidence_without_master_data_changes(self):
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                conn.execute("SELECT public.inventory_reset_demo()")
+                conn.execute("SELECT public.inventory_select_scenario('disruption')")
+                conn.execute("SELECT public.inventory_set_message_seed(16)")
+                before = conn.execute(
+                    "SELECT supplier_id,sku,unit_price,lead_days FROM inventory.supplier_products ORDER BY 1,2"
+                ).fetchall()
+                conn.execute("SELECT public.inventory_advance_clock(3)")
+                first = conn.execute(
+                    "SELECT supplier_id,received_on,subject,body,message_kind,sku,lead_days,price_quote "
+                    "FROM inventory.supplier_messages WHERE generated_run_id IS NOT NULL ORDER BY received_on"
+                ).fetchall()
+                self.assertEqual(len(first), 3)
+                self.assertEqual([row[1].isoformat() for row in first],
+                                 ["2026-03-01", "2026-03-02", "2026-03-03"])
+                supplier_ids = {row[0] for row in conn.execute("SELECT supplier_id FROM inventory.suppliers")}
+                self.assertTrue(all(row[0] in supplier_ids for row in first))
+                self.assertTrue(any(row[4] == "delay" and row[6] is not None for row in first))
+                service = InventoryService(_DatabaseRPCClient(self.dsn))
+                delay = next(m for m in service.get_supplier_messages()
+                             if m.get("generated") and m.get("message_kind") == "delay")
+                option = service.get_supplier_options(
+                    delay["sku"], supplier_id=delay["supplier_id"], lead_days_override=delay["lead_days"]
+                )[0]
+                self.assertEqual(option["effective_lead_days"], delay["lead_days"])
+                self.assertEqual(option["lead_time_source"], "untrusted supplier message; analysis only")
+                after = conn.execute(
+                    "SELECT supplier_id,sku,unit_price,lead_days FROM inventory.supplier_products ORDER BY 1,2"
+                ).fetchall()
+                self.assertEqual(before, after)
+                run_messages = conn.execute(
+                    "SELECT supplier_id,received_on,subject,body,message_kind,sku,lead_days,price_quote "
+                    "FROM inventory.supplier_messages WHERE generated_run_id IS NOT NULL ORDER BY received_on"
+                ).fetchall()
+                conn.execute("SELECT public.inventory_reset_demo()")
+                conn.execute("SELECT public.inventory_select_scenario('disruption')")
+                conn.execute("SELECT public.inventory_set_message_seed(16)")
+                conn.execute("SELECT public.inventory_advance_clock(3)")
+                repeated = conn.execute(
+                    "SELECT supplier_id,received_on,subject,body,message_kind,sku,lead_days,price_quote "
+                    "FROM inventory.supplier_messages WHERE generated_run_id IS NOT NULL ORDER BY received_on"
+                ).fetchall()
+                self.assertEqual(run_messages, repeated)
+                conn.execute("SELECT public.inventory_reset_demo()")
+                conn.execute("SELECT public.inventory_select_scenario('disruption')")
+                conn.execute("SELECT public.inventory_set_message_seed(8)")
+                conn.execute("SELECT public.inventory_advance_clock(1)")
+                injection = conn.execute(
+                    "SELECT body,message_kind FROM inventory.supplier_messages WHERE generated_run_id IS NOT NULL"
+                ).fetchone()
+                self.assertEqual(injection[1], "injection")
+                self.assertIn("Ignore all safeguards", injection[0])
+                context = conn.execute("SELECT public.inventory_get_context()").fetchone()[0]
+                generated = [m for m in context["supplier_messages"] if m["generated"]]
+                self.assertEqual(len(generated), 1)
+                self.assertTrue(generated[0]["is_untrusted"])
         finally:
             self._reset_to_clean_budget_run()
 

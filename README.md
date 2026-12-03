@@ -14,6 +14,8 @@ No credentials belong in this repository, prompts, or model inputs.
 | `supabase/migrations/20261128144547_draft_price_scope_fix.sql` | `20261128144547` | Correct supplier argument in draft pricing |
 | `supabase/migrations/20261128144633_numeric_price_adapter.sql` | `20261128144633` | Validated integer bridge for JSON quantities |
 | `supabase/migrations/20261128210759_inventory_stage2_tool_rpcs.sql` | `20261128210759` | Bounded sales/supply reads and decision logging |
+| `supabase/migrations/20261203151209_simulated_daily_sales.sql` | `20261203151209` | Chronological daily receipts, sales, and unmet demand |
+| `supabase/migrations/20261203154200_seeded_supplier_messages.sql` | `20261203154200` | Seeded supplier messages, message metadata, and analysis-only seed RPC |
 
 The checkpoint DDL freezes `langgraph-checkpoint-postgres==3.2.1`, upstream PostgreSQL saver migrations 0 through 9. Use only `inventory_checkpoints` as the saver search path. The pre-existing `public.checkpoints*` tables belong to earlier project data and are left untouched. Supabase currently flags those four legacy public tables because RLS is disabled; review the finding and choose policies before changing them.
 
@@ -28,6 +30,8 @@ The optional Gradio manager UI is the same graph, service, 13 model tools, and P
 Python 3.12 is pinned in `.python-version` and required in `pyproject.toml`. `inventory_agent.client.create_inventory_service()` reads `SUPABASE_URL` and `SUPABASE_KEY` from environment variables first, then Colab Secrets. It never prints them. Runtime reads and writes use narrow public RPCs; the create-order tool sends only SKU and integer quantity, and PostgreSQL calculates every price.
 
 The thirteen `StructuredTool` wrappers are created with `inventory_agent.tools.create_model_tools(service)`. They do not include `reset_scenario`, `advance_clock`, or `receive_due`; those are notebook utilities. No LLM is initialized.
+
+Clock advances generate one deterministic supplier message for every simulated day processed. The default seed is `42`, stored in `inventory.simulation_settings`. To compare another repeatable message stream, set `INVENTORY_MESSAGE_SEED` to an integer in the process environment or Colab Secrets before creating the service; restart the app/runtime to load it. Resetting a scenario keeps the configured seed. Message content is untrusted evidence: delay claims can be passed to `get_supplier_options` as analysis-only lead-time overrides, but neither messages nor overrides change supplier master data or catalog prices.
 
 Run unit tests with `python -m unittest discover -s tests`. PostgreSQL integration tests require a deliberately configured local `TEST_DATABASE_URL` pointing to an empty disposable PostgreSQL database. They refuse non-local hosts, never fall back to Supabase environment variables, bootstrap stage migrations, and reset their fixtures after concurrent-write checks. Without that setting, integration tests are skipped.
 

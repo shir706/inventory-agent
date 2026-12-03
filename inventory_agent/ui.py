@@ -140,11 +140,25 @@ def create_app(*, service: Any = None, graph: Any = None, checkpoint_pool: Any =
             return state.get("messages", []), state, "The agent turn failed. Inspect current orders before retrying a write.", status()
 
     def clock_forward(days: int):
+        old_date = str(service.list_inventory()[0]["simulated_date"])
         advanced = advance_clock(service, int(days))
-        return (f"Advanced to {advanced.get('simulated_date', 'the new simulated date')}; "
+        new_date = str(advanced.get("simulated_date", "the new simulated date"))
+        generated = [
+            message for message in service.get_supplier_messages()
+            if message.get("generated") and old_date <= str(message.get("received_on", "")) < new_date
+        ]
+        report = (f"Advanced from {old_date} to {new_date}; "
                 f"received {advanced.get('received_count', 0)} due order(s), "
                 f"sold {advanced.get('units_sold', 0)} units, "
-                f"recorded {advanced.get('unmet_units', 0)} unmet units."), status()
+                f"recorded {advanced.get('unmet_units', 0)} unmet units, "
+                f"generated {len(generated)} supplier message(s).")
+        if generated:
+            report += "\n" + "\n".join(
+                f"{m.get('received_on')} | {m.get('supplier')} | UNTRUSTED {m.get('message_kind')}: "
+                f"{m.get('subject')} — {m.get('body')}"
+                for m in generated
+            )
+        return report, status()
 
     if not hasattr(gr, "BrowserState"):
         raise RuntimeError("This app requires Gradio BrowserState for reload-safe conversation IDs")
@@ -164,7 +178,7 @@ def create_app(*, service: Any = None, graph: Any = None, checkpoint_pool: Any =
                 gr.Markdown("### Human clock control")
                 days = gr.Slider(1, 30, value=1, step=1, label="Advance simulated days")
                 advance_button = gr.Button("Advance clock and receive due orders")
-                control_note = gr.Markdown()
+                control_note = gr.Textbox(label="Clock update and supplier messages", interactive=False, lines=8)
         reset_button.click(choose_scenario, [scenario, browser_state], [chat, browser_state, thread_note, status_panel])
         send.click(send_message, [prompt, browser_state], [chat, browser_state, thread_note, status_panel]).then(lambda: "", outputs=prompt)
         prompt.submit(send_message, [prompt, browser_state], [chat, browser_state, thread_note, status_panel]).then(lambda: "", outputs=prompt)

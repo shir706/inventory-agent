@@ -192,6 +192,9 @@ class InventoryServiceTests(unittest.TestCase):
         plan = service.plan_orders()
         self.assertEqual(plan["plans_by_sku"][0]["supplier_id"], "west")
         self.assertEqual(plan["plans_by_sku"][0]["effective_lead_days"], 3)
+        north = service.get_supplier_options("paper", supplier_id="north", lead_days_override=21)[0]
+        self.assertEqual(north["effective_lead_days"], 21)
+        self.assertEqual(north["lead_days"], 2)
 
     def test_budget_shrink_respects_supplier_budget(self):
         p = product("pens", "Pens", [supplier("desk", 1)], on_hand=0)

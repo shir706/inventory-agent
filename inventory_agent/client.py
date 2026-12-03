@@ -34,4 +34,11 @@ def create_inventory_service() -> Any:
 
     from .service import InventoryService
 
-    return InventoryService(create_client(url, key))
+    service = InventoryService(create_client(url, key))
+    seed = _read_secret("INVENTORY_MESSAGE_SEED")
+    if seed is not None:
+        try:
+            service.set_message_seed(int(seed.strip()))
+        except (ValueError, TypeError):
+            raise RuntimeError("INVENTORY_MESSAGE_SEED must be an integer.") from None
+    return service
